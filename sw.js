@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sterilizer-manager-pwa-v1';
+const CACHE_NAME = 'sterilizer-manager-pwa-v2';
 const CORE_ASSETS = [
   './',
   './index.html',

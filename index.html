@@ -15,6 +15,7 @@
   <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
     body {
@@ -388,8 +389,11 @@
           <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
           <span>Link JSON</span>
         </button>
-        <button id="btnDriveWebAppUrl" type="button" title="Set Google Apps Script Web App URL to auto-overwrite HTML + JSON directly in Google Drive from PWA" class="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200 transition cursor-pointer">
-          <span>Drive WebApp URL</span>
+        <button id="btnConnectGoogleDrive" type="button" title="Connect Google Drive (Rajatverma7744@gmail.com) to auto-overwrite HTML + JSON directly in your Drive folder" class="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200 transition cursor-pointer">
+          <span>Connect Google Drive</span>
+        </button>
+        <button id="btnDriveOAuthConfig" type="button" title="Set Google OAuth Client ID for direct Google Drive sync" class="inline-flex items-center gap-1 px-2 py-2 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200 transition cursor-pointer">
+          <span>Drive Setup</span>
         </button>
         <label class="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-white text-slate-700 border border-slate-200 cursor-pointer select-none" title="Automatically save &amp; overwrite backup HTML + JSON on every manual Save">
           <input id="chkAutoBackupOnSave" type="checkbox" checked="" class="rounded border-slate-300 text-amber-600 focus:ring-amber-500">
@@ -2058,29 +2062,224 @@
     const BACKUP_HANDLE_KEY = 'backupHtmlHandle';
     const BACKUP_JSON_HANDLE_KEY = 'backupJsonHandle';
     const AUTO_BACKUP_PREF_KEY = 'sterilizer_auto_backup_enabled_v1';
-    const GAS_WEBAPP_URL_KEY = 'sterilizer_gas_webapp_url_v1';
+    const GDRIVE_CLIENT_ID_KEY = 'sterilizer_gdrive_oauth_client_id_v1';
+    const GDRIVE_JSON_ID_KEY = 'sterilizer_gdrive_json_file_id_v1';
+    const GDRIVE_HTML_ID_KEY = 'sterilizer_gdrive_html_file_id_v1';
+    const DRIVE_BACKUP_FOLDER_ID = '1OKrcVQMr0GulxEKrPPek5pfJGuhhN6wL';
+    const DRIVE_JSON_FILE_NAME = 'sterilizer_cloud_state.json';
+    const DRIVE_HTML_FILE_NAME = 'Sterilizer_Batch_Monthly_Manager_Backup.html';
+    const DEFAULT_DRIVE_JSON_FILE_ID = '1__WijkuSM6CTatqJbEcEg5eVqjkSsR-B';
+    const DEFAULT_DRIVE_HTML_FILE_ID = '1rEZ1VY_jw21enfz4rgyI1cX6WZ9gLDDI';
+    const DRIVE_LOGIN_HINT = 'Rajatverma7744@gmail.com';
     let backupFileHandle = null;
     let jsonFileHandle = null;
+    let gdriveAccessToken = '';
+    let gdriveTokenExpiresAt = 0;
+    let gdriveTokenClient = null;
 
-    function getGasWebAppUrl() {
+    function getGdriveClientId() {
       try {
-        return (localStorage.getItem(GAS_WEBAPP_URL_KEY) || (typeof state !== 'undefined' && state.gasWebAppUrl) || '').trim();
+        return (localStorage.getItem(GDRIVE_CLIENT_ID_KEY) || (typeof state !== 'undefined' && state.gdriveClientId) || '').trim();
       } catch (e) {
         return '';
       }
     }
 
-    function setGasWebAppUrl(url) {
-      const clean = String(url || '').trim();
+    function setGdriveClientId(clientId) {
+      const clean = String(clientId || '').trim();
       try {
-        if (clean) localStorage.setItem(GAS_WEBAPP_URL_KEY, clean);
-        else localStorage.removeItem(GAS_WEBAPP_URL_KEY);
+        if (clean) localStorage.setItem(GDRIVE_CLIENT_ID_KEY, clean);
+        else localStorage.removeItem(GDRIVE_CLIENT_ID_KEY);
       } catch (e) {}
       if (typeof state !== 'undefined' && state) {
-        state.gasWebAppUrl = clean;
+        state.gdriveClientId = clean;
         if (typeof saveState === 'function') saveState();
       }
+      gdriveTokenClient = null;
       return clean;
+    }
+
+    function getDriveJsonFileId() {
+      try {
+        return (localStorage.getItem(GDRIVE_JSON_ID_KEY) || DEFAULT_DRIVE_JSON_FILE_ID).trim();
+      } catch (e) {
+        return DEFAULT_DRIVE_JSON_FILE_ID;
+      }
+    }
+
+    function getDriveHtmlFileId() {
+      try {
+        return (localStorage.getItem(GDRIVE_HTML_ID_KEY) || DEFAULT_DRIVE_HTML_FILE_ID).trim();
+      } catch (e) {
+        return DEFAULT_DRIVE_HTML_FILE_ID;
+      }
+    }
+
+    function isGdriveTokenValid() {
+      return Boolean(gdriveAccessToken && Date.now() < gdriveTokenExpiresAt - 15000);
+    }
+
+    function updateDriveConnectButtonUI() {
+      const btn = document.getElementById('btnConnectGoogleDrive');
+      if (!btn) return;
+      if (isGdriveTokenValid()) {
+        btn.innerHTML = '<span>Drive Connected ✓</span>';
+        btn.className = 'inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm transition cursor-pointer';
+      } else {
+        btn.innerHTML = '<span>Connect Google Drive</span>';
+        btn.className = 'inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200 transition cursor-pointer';
+      }
+    }
+
+    function configureGdriveClientId() {
+      const current = getGdriveClientId();
+      const origin = window.location.origin;
+      const next = window.prompt(
+        `Google Drive Direct Sync (No Apps Script) Setup:\n\n` +
+        `1. Google Cloud Console > APIs & Services > Credentials > OAuth 2.0 Client ID (Web application)\n` +
+        `2. Authorized JavaScript origins mein add karein:\n   ${origin}\n` +
+        `3. Google Drive API enable karein aur apna OAuth Client ID yahan paste karein:`,
+        current
+      );
+      if (next === null) return '';
+      const saved = setGdriveClientId(next);
+      if (saved) {
+        if (typeof showToast === 'function') showToast('Google OAuth Client ID saved! Ab "Connect Google Drive" click karein.', 'success');
+      } else {
+        gdriveAccessToken = '';
+        gdriveTokenExpiresAt = 0;
+        updateDriveConnectButtonUI();
+        if (typeof showToast === 'function') showToast('Google OAuth Client ID cleared.', 'info');
+      }
+      return saved;
+    }
+
+    function requestGdriveAccessToken({ promptMode = '' } = {}) {
+      return new Promise((resolve) => {
+        if (isGdriveTokenValid()) {
+          resolve(gdriveAccessToken);
+          return;
+        }
+        let clientId = getGdriveClientId();
+        if (!clientId) {
+          clientId = configureGdriveClientId();
+          if (!clientId) {
+            resolve('');
+            return;
+          }
+        }
+        if (typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) {
+          if (typeof showToast === 'function') showToast('Google Sign-In library abhi load ho rahi hai, 2 second baad try karein.', 'info');
+          resolve('');
+          return;
+        }
+        try {
+          gdriveTokenClient = google.accounts.oauth2.initTokenClient({
+            client_id: clientId,
+            scope: 'https://www.googleapis.com/auth/drive',
+            hint: DRIVE_LOGIN_HINT,
+            callback: (resp) => {
+              if (resp && resp.access_token) {
+                gdriveAccessToken = resp.access_token;
+                const expiresSec = Number(resp.expires_in) || 3500;
+                gdriveTokenExpiresAt = Date.now() + expiresSec * 1000;
+                updateDriveConnectButtonUI();
+                updateBackupFileBadge('Google Drive: Connected ✓', 'emerald');
+                resolve(gdriveAccessToken);
+              } else {
+                console.warn('GDrive OAuth error:', resp);
+                if (typeof showToast === 'function') showToast('Google Drive login cancel ya fail hua.', 'error');
+                resolve('');
+              }
+            }
+          });
+          gdriveTokenClient.requestAccessToken({ prompt: promptMode });
+        } catch (err) {
+          console.error('initTokenClient failed:', err);
+          if (typeof showToast === 'function') showToast('Google OAuth init fail hua — Client ID check karein.', 'error');
+          resolve('');
+        }
+      });
+    }
+
+    async function findFileInDriveFolder(token, folderId, fileName) {
+      const q = `'${folderId}' in parents and name = '${fileName.replace(/'/g, "\\'")}' and trashed = false`;
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return (data && Array.isArray(data.files) && data.files.length > 0) ? data.files[0].id : null;
+    }
+
+    async function upsertDriveFileDirect(token, { fileId, fileName, content, mimeType, storageIdKey }) {
+      const patchMedia = async (targetId) => {
+        const res = await fetch(
+          `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(targetId)}?uploadType=media`,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': mimeType
+            },
+            body: content
+          }
+        );
+        return res;
+      };
+
+      if (fileId) {
+        const r = await patchMedia(fileId);
+        if (r.ok) return { ok: true, id: fileId };
+        if (r.status === 401) {
+          gdriveAccessToken = '';
+          gdriveTokenExpiresAt = 0;
+          updateDriveConnectButtonUI();
+          throw new Error('Google Drive session expired — dubara Connect Google Drive click karein.');
+        }
+      }
+
+      const existingId = await findFileInDriveFolder(token, DRIVE_BACKUP_FOLDER_ID, fileName);
+      if (existingId) {
+        const r2 = await patchMedia(existingId);
+        if (r2.ok) {
+          try { if (storageIdKey) localStorage.setItem(storageIdKey, existingId); } catch (e) {}
+          return { ok: true, id: existingId };
+        }
+      }
+
+      const boundary = '-------sterilizerDriveBoundary' + Date.now();
+      const metadata = JSON.stringify({
+        name: fileName,
+        parents: [DRIVE_BACKUP_FOLDER_ID]
+      });
+      const multipartBody =
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${metadata}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Type: ${mimeType}\r\n\r\n` +
+        `${content}\r\n` +
+        `--${boundary}--`;
+
+      const createRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`
+        },
+        body: multipartBody
+      });
+      if (!createRes.ok) {
+        const errText = await createRes.text().catch(() => '');
+        throw new Error(`Drive upload failed (${createRes.status}): ${errText}`);
+      }
+      const created = await createRes.json();
+      if (created && created.id && storageIdKey) {
+        try { localStorage.setItem(storageIdKey, created.id); } catch (e) {}
+      }
+      return { ok: true, id: created && created.id };
     }
 
     function openBackupHandleDB() {
@@ -2171,10 +2370,13 @@
       if (savedJsonHandle) {
         jsonFileHandle = savedJsonHandle;
       }
-      const webAppUrl = getGasWebAppUrl();
-      if (webAppUrl && !savedHandle) {
-        updateBackupFileBadge('Drive WebApp: Linked ✓', 'emerald');
+      if (getGdriveClientId() && !savedHandle) {
+        updateBackupFileBadge(
+          isGdriveTokenValid() ? 'Google Drive: Connected ✓' : 'Google Drive: Ready (Click Connect)',
+          isGdriveTokenValid() ? 'emerald' : 'amber'
+        );
       }
+      updateDriveConnectButtonUI();
     }
 
     function buildHtmlWithDataString() {
@@ -2334,34 +2536,99 @@
       URL.revokeObjectURL(url);
     }
 
-    async function pushBackupViaGasWebApp({ htmlOut = null, jsonOut = null, notify = true } = {}) {
-      const webAppUrl = getGasWebAppUrl();
-      if (!webAppUrl) return false;
-      updateBackupFileBadge('Drive WebApp: Saving...', 'amber');
+    async function pushBackupToGoogleDriveDirect({ htmlOut = null, jsonOut = null, notify = true, interactiveAuth = false } = {}) {
+      let token = gdriveAccessToken;
+      if (!isGdriveTokenValid()) {
+        if (!interactiveAuth) return false;
+        token = await requestGdriveAccessToken({ promptMode: '' });
+      }
+      if (!token) return false;
+      updateBackupFileBadge('Google Drive: Saving...', 'amber');
       try {
-        const res = await fetch(webAppUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'saveBackup',
-            html: htmlOut,
-            json: jsonOut
-          })
-        });
+        if (typeof jsonOut === 'string' && jsonOut.length > 0) {
+          await upsertDriveFileDirect(token, {
+            fileId: getDriveJsonFileId(),
+            fileName: DRIVE_JSON_FILE_NAME,
+            content: jsonOut,
+            mimeType: 'application/json;charset=utf-8',
+            storageIdKey: GDRIVE_JSON_ID_KEY
+          });
+        }
+        if (typeof htmlOut === 'string' && htmlOut.length > 0) {
+          await upsertDriveFileDirect(token, {
+            fileId: getDriveHtmlFileId(),
+            fileName: DRIVE_HTML_FILE_NAME,
+            content: htmlOut,
+            mimeType: 'text/html;charset=utf-8',
+            storageIdKey: GDRIVE_HTML_ID_KEY
+          });
+        }
+        const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        updateBackupFileBadge(`Drive Overwritten ✓ (${nowStr})`, 'emerald');
+        if (notify && typeof showToast === 'function') {
+          showToast('Google Drive folder mein HTML + JSON overwrite ho gaya!', 'success');
+        }
+        return true;
+      } catch (err) {
+        console.error('Direct Google Drive backup failed:', err);
+        updateBackupFileBadge('Google Drive: Error', 'rose');
+        if (notify && typeof showToast === 'function') {
+          showToast(err && err.message ? err.message : 'Google Drive upload failed', 'error');
+        }
+        return false;
+      }
+    }
+
+    async function pullJsonFromGoogleDriveDirect({ notify = false } = {}) {
+      if (!isGdriveTokenValid()) return false;
+      try {
+        const fileId = getDriveJsonFileId();
+        const res = await fetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+          { headers: { Authorization: `Bearer ${gdriveAccessToken}` } }
+        );
+        if (!res.ok) return false;
         const data = await res.json();
-        if (data && data.ok) {
-          const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          updateBackupFileBadge(`Drive Overwritten ✓ (${nowStr})`, 'emerald');
+        if (!data || !data.state) return false;
+        const cloudState = data.state;
+        const cloudTime = cloudState.savedAt || data.syncedAt || 0;
+        const localTime = state.savedAt || 0;
+
+        if (data.customCatalog && typeof data.customCatalog === 'object') {
+          productCatalog = Object.assign(productCatalog, data.customCatalog);
+          try { localStorage.setItem(CATALOG_KEY, JSON.stringify(data.customCatalog)); } catch (e) {}
+          rebuildCatalogIndices();
+        }
+
+        if (cloudTime > localTime && cloudState.sheets && Object.keys(cloudState.sheets).length > 0) {
+          const _prevSheets = state && state.sheets ? state.sheets : {};
+          const _prevLocks = state && state.ctnLockMap ? state.ctnLockMap : {};
+          const _prevSheetOrder = Array.isArray(state && state.sheetOrder) ? state.sheetOrder.slice() : null;
+          const _prevDateOrder = (state && state.dateOrder && typeof state.dateOrder === 'object') ? Object.assign({}, state.dateOrder) : null;
+          const _prevNavPos = (state && state.floatingNavPos && typeof state.floatingNavPos.left === 'number' && typeof state.floatingNavPos.top === 'number')
+            ? Object.assign({}, state.floatingNavPos)
+            : null;
+          const _mergedLocks = preserveLockedCtnOnSync(_prevSheets, cloudState.sheets, _prevLocks, cloudState.ctnLockMap);
+          state = cloudState;
+          state.ctnLockMap = _mergedLocks;
+          if (!Array.isArray(state.sheetOrder) && _prevSheetOrder) state.sheetOrder = _prevSheetOrder;
+          if (_prevDateOrder) state.dateOrder = Object.assign({}, state.dateOrder || {}, _prevDateOrder);
+          if (!state.floatingNavPos && _prevNavPos) state.floatingNavPos = _prevNavPos;
+          if (typeof applySheetOrderToState === 'function') applySheetOrderToState(state);
+          if (typeof window.applyFloatingNavPosFromState === 'function') window.applyFloatingNavPosFromState();
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+          renderAll();
+          if (typeof restoreBatchReportState === 'function') restoreBatchReportState();
+          if (typeof syncPageBlocksFromState === 'function') syncPageBlocksFromState();
+          if (typeof renderPageReportPreview === 'function') renderPageReportPreview();
           if (notify && typeof showToast === 'function') {
-            showToast('Google Drive HTML + JSON overwritten at exact same location!', 'success');
+            showToast('Latest JSON data Google Drive folder se load ho gaya!', 'success');
           }
           return true;
         }
-        updateBackupFileBadge('Drive WebApp: Error', 'rose');
         return false;
       } catch (err) {
-        console.error('Drive WebApp backup failed:', err);
-        updateBackupFileBadge('Drive WebApp: Failed', 'rose');
+        console.warn('pullJsonFromGoogleDriveDirect failed:', err);
         return false;
       }
     }
@@ -2398,15 +2665,9 @@
 
     async function performJsonBackup({ forcePicker = false, isAuto = false } = {}) {
       const jsonOut = buildJsonBackupString();
-      const inGas = (typeof IS_GAS_ENV !== 'undefined' && IS_GAS_ENV);
-      if (inGas && typeof pushStateToGoogleCloud === 'function') {
-        pushStateToGoogleCloud(!isAuto);
-        if (!isAuto) triggerFallbackJsonDownload(jsonOut);
-        return true;
-      }
-      let webAppOk = false;
-      if (getGasWebAppUrl()) {
-        webAppOk = await pushBackupViaGasWebApp({ jsonOut, notify: !isAuto });
+      let driveOk = false;
+      if (isGdriveTokenValid() || (!isAuto && getGdriveClientId())) {
+        driveOk = await pushBackupToGoogleDriveDirect({ jsonOut, notify: !isAuto, interactiveAuth: !isAuto });
       }
       if (jsonFileHandle && !forcePicker) {
         const ok = await verifyBackupHandlePermission(jsonFileHandle, !isAuto);
@@ -2422,7 +2683,7 @@
           }
         }
       }
-      if (webAppOk) return true;
+      if (driveOk) return true;
       if (!isAuto) {
         triggerFallbackJsonDownload(jsonOut);
         showToast('JSON state backup downloaded!', 'success');
@@ -2434,55 +2695,13 @@
       await performJsonBackup({ forcePicker: false, isAuto: false });
     }
 
-    function pushHtmlBackupToGoogleDrive(htmlOut, notify = true) {
-      if (typeof IS_GAS_ENV === 'undefined' || !IS_GAS_ENV) return Promise.resolve(false);
-      updateBackupFileBadge('Drive Backup: Saving...', 'amber');
-      return new Promise((resolve) => {
-        google.script.run
-          .withSuccessHandler(function(res) {
-            if (res && res.ok) {
-              const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-              updateBackupFileBadge(`Drive Backup ✓ (${nowStr})`, 'emerald');
-              if (notify && typeof showToast === 'function') {
-                showToast(`Google Drive backup overwritten: ${res.fileName || 'Sterilizer_Batch_Monthly_Manager_Backup.html'}`, 'success');
-              }
-              resolve(true);
-            } else {
-              updateBackupFileBadge('Drive Backup: Error', 'rose');
-              resolve(false);
-            }
-          })
-          .withFailureHandler(function(err) {
-            console.error('GAS saveHtmlBackupToDrive failed:', err);
-            updateBackupFileBadge('Drive Backup: Failed', 'rose');
-            resolve(false);
-          })
-          .saveHtmlBackupToDrive(htmlOut);
-      });
-    }
-
     async function performHtmlBackup({ forcePicker = false, isAuto = false } = {}) {
-      const inGas = (typeof IS_GAS_ENV !== 'undefined' && IS_GAS_ENV);
-      if (inGas && typeof pushStateToGoogleCloud === 'function') {
-        if (typeof gasSyncTimer !== 'undefined') clearTimeout(gasSyncTimer);
-        pushStateToGoogleCloud(!isAuto);
-      }
-
       const htmlOut = buildHtmlWithDataString();
       const jsonOut = buildJsonBackupString();
 
-      if (inGas) {
-        const driveOk = await pushHtmlBackupToGoogleDrive(htmlOut, true);
-        if (!isAuto) {
-          triggerFallbackHtmlDownload(htmlOut);
-          showToast(driveOk ? 'Drive backup overwritten & local copy downloaded!' : 'Local HTML backup downloaded!', 'success');
-        }
-        return driveOk;
-      }
-
-      let webAppOk = false;
-      if (getGasWebAppUrl()) {
-        webAppOk = await pushBackupViaGasWebApp({ htmlOut, jsonOut, notify: !isAuto });
+      let driveOk = false;
+      if (isGdriveTokenValid() || (!isAuto && getGdriveClientId())) {
+        driveOk = await pushBackupToGoogleDriveDirect({ htmlOut, jsonOut, notify: !isAuto, interactiveAuth: !isAuto });
       }
 
       if (jsonFileHandle) {
@@ -2515,7 +2734,7 @@
         }
       }
 
-      if (webAppOk) {
+      if (driveOk) {
         return true;
       }
 
@@ -9048,18 +9267,14 @@
     async function manualSaveAll(sourceLabel) {
       saveBatchReportState(true);
       syncToMasterExcelFile(false);
-      if (typeof IS_GAS_ENV !== 'undefined' && IS_GAS_ENV && typeof pushStateToGoogleCloud === 'function') {
-        if (typeof gasSyncTimer !== 'undefined') clearTimeout(gasSyncTimer);
-        pushStateToGoogleCloud(true);
-      }
-      if (typeof IS_GAS_ENV !== 'undefined' && IS_GAS_ENV && typeof isGsheetAutoSyncOn === 'function' && isGsheetAutoSyncOn()) {
-        if (typeof gsheetPushTimer !== 'undefined') clearTimeout(gsheetPushTimer);
-        pushToGoogleSheet(false);
-      }
       const autoBackupOn = document.getElementById('chkAutoBackupOnSave')?.checked;
       if (autoBackupOn) {
         await performHtmlBackup({ forcePicker: false, isAuto: true });
       } else {
+        if (isGdriveTokenValid()) {
+          if (typeof gasSyncTimer !== 'undefined') clearTimeout(gasSyncTimer);
+          await pushStateToGoogleCloud(true);
+        }
         showToast(`${sourceLabel} saved!`, 'success');
       }
     }
@@ -9108,108 +9323,40 @@
 
 
     
-    const IS_GAS_ENV = (typeof google !== 'undefined' && google.script && google.script.run);
+    const IS_GAS_ENV = false;
     let gasSyncTimer = null;
 
     function buildFullSyncPayload() {
-      let customCat = {};
-      try {
-        const rawCat = localStorage.getItem(CATALOG_KEY);
-        if (rawCat) customCat = JSON.parse(rawCat);
-      } catch (e) {}
-      return JSON.stringify({
-        state: state,
-        customCatalog: customCat,
-        syncedAt: Date.now()
-      });
+      return buildJsonBackupString();
     }
 
-    function pushStateToGoogleCloud(notify = false) {
-      if (!IS_GAS_ENV) return;
+    async function pushStateToGoogleCloud(notify = false) {
+      if (!isGdriveTokenValid()) return false;
       const badge = document.getElementById('saveStatusBadge');
       if (badge) {
-        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span> Syncing Cloud...';
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span> Syncing Drive...';
       }
-      const payloadStr = buildFullSyncPayload();
-      google.script.run
-        .withSuccessHandler(function(res) {
-          if (res && res.ok) {
-            if (badge) {
-              badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Cloud Saved ✓';
-            }
-            if (notify && typeof showToast === 'function') {
-              showToast('All Monthly, Scanner & Batch data saved to Google Cloud!', 'success');
-            }
-          } else {
-            if (badge) {
-              badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> Cloud Error';
-            }
-          }
-        })
-        .withFailureHandler(function(err) {
-          console.error('GAS saveCloudState failed:', err);
-          if (badge) {
-            badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> Offline (Local Saved)';
-          }
-        })
-        .saveCloudState(payloadStr);
+      const ok = await pushBackupToGoogleDriveDirect({
+        jsonOut: buildJsonBackupString(),
+        notify: false,
+        interactiveAuth: false
+      });
+      if (ok) {
+        if (badge) {
+          badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Drive Saved ✓';
+        }
+        if (notify && typeof showToast === 'function') {
+          showToast('All Monthly, Scanner & Batch data saved to Google Drive!', 'success');
+        }
+      } else if (badge) {
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> Drive Error';
+      }
+      return ok;
     }
 
-    function pullStateFromGoogleCloud() {
-      if (!IS_GAS_ENV) return;
-      google.script.run
-        .withSuccessHandler(function(res) {
-          if (!res || !res.ok || !res.data || !res.data.state) return;
-          const cloudState = res.data.state;
-          const cloudTime = cloudState.savedAt || res.data.syncedAt || 0;
-          const localTime = state.savedAt || 0;
-
-          if (res.data.customCatalog && typeof res.data.customCatalog === 'object') {
-            productCatalog = Object.assign(productCatalog, res.data.customCatalog);
-            try {
-              localStorage.setItem(CATALOG_KEY, JSON.stringify(res.data.customCatalog));
-            } catch (e) {}
-            rebuildCatalogIndices();
-          }
-
-          if (cloudTime > localTime && cloudState.sheets && Object.keys(cloudState.sheets).length > 0) {
-            const _prevSheets = state && state.sheets ? state.sheets : {};
-            const _prevLocks = state && state.ctnLockMap ? state.ctnLockMap : {};
-            const _prevSheetOrder = Array.isArray(state && state.sheetOrder) ? state.sheetOrder.slice() : null;
-            const _prevDateOrder = (state && state.dateOrder && typeof state.dateOrder === 'object') ? Object.assign({}, state.dateOrder) : null;
-            const _prevNavPos = (state && state.floatingNavPos && typeof state.floatingNavPos.left === 'number' && typeof state.floatingNavPos.top === 'number')
-              ? Object.assign({}, state.floatingNavPos)
-              : null;
-            const _mergedLocks = preserveLockedCtnOnSync(_prevSheets, cloudState.sheets, _prevLocks, cloudState.ctnLockMap);
-            state = cloudState;
-            state.ctnLockMap = _mergedLocks;
-            if (!Array.isArray(state.sheetOrder) && _prevSheetOrder) {
-              state.sheetOrder = _prevSheetOrder;
-            }
-            if (_prevDateOrder) {
-              state.dateOrder = Object.assign({}, state.dateOrder || {}, _prevDateOrder);
-            }
-            if (!state.floatingNavPos && _prevNavPos) {
-              state.floatingNavPos = _prevNavPos;
-            }
-            if (typeof applySheetOrderToState === 'function') applySheetOrderToState(state);
-            if (typeof window.applyFloatingNavPosFromState === 'function') window.applyFloatingNavPosFromState();
-            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
-            renderAll();
-            if (typeof restoreBatchReportState === 'function') restoreBatchReportState();
-            if (typeof syncPageBlocksFromState === 'function') syncPageBlocksFromState();
-            if (typeof renderPageReportPreview === 'function') renderPageReportPreview();
-            if (typeof showToast === 'function') {
-              showToast('Latest data loaded from Google Cloud!', 'success');
-            }
-          } else if (localTime > cloudTime) {
-            pushStateToGoogleCloud(false);
-          }
-        })
-        .withFailureHandler(function(err) {
-          console.error('GAS loadCloudState failed:', err);
-        })
-        .loadCloudState();
+    async function pullStateFromGoogleCloud() {
+      if (!isGdriveTokenValid()) return false;
+      return await pullJsonFromGoogleDriveDirect({ notify: true });
     }
 
     
@@ -10090,16 +10237,11 @@
 
     let hasPendingCloudPush = false;
     function flushPendingCloudSync() {
-      if (!IS_GAS_ENV) return;
+      if (!isGdriveTokenValid()) return;
       if (gasSyncTimer) {
         clearTimeout(gasSyncTimer);
         gasSyncTimer = null;
         if (typeof pushStateToGoogleCloud === 'function') pushStateToGoogleCloud(false);
-      }
-      if (gsheetPushTimer && isGsheetAutoSyncOn()) {
-        clearTimeout(gsheetPushTimer);
-        gsheetPushTimer = null;
-        if (typeof pushToGoogleSheet === 'function') pushToGoogleSheet(false);
       }
       hasPendingCloudPush = false;
     }
@@ -10107,21 +10249,13 @@
     const _origSaveState = saveState;
     saveState = function() {
       _origSaveState();
-      if (IS_GAS_ENV) {
+      if (isGdriveTokenValid()) {
         hasPendingCloudPush = true;
         clearTimeout(gasSyncTimer);
         gasSyncTimer = setTimeout(() => {
           gasSyncTimer = null;
           pushStateToGoogleCloud(false);
-        }, 150);
-        if (isGsheetAutoSyncOn()) {
-          clearTimeout(gsheetPushTimer);
-          gsheetPushTimer = setTimeout(() => {
-            gsheetPushTimer = null;
-            hasPendingCloudPush = false;
-            pushToGoogleSheet(false);
-          }, 250);
-        }
+        }, 1200);
       }
     };
 
@@ -10338,14 +10472,14 @@
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         flushPendingCloudSync();
-      } else if (IS_GAS_ENV) {
-        triggerSmartPull();
+      } else if (isGdriveTokenValid()) {
+        pullJsonFromGoogleDriveDirect({ notify: false });
       }
     });
 
     window.addEventListener('focus', () => {
-      if (IS_GAS_ENV) {
-        triggerSmartPull();
+      if (isGdriveTokenValid()) {
+        pullJsonFromGoogleDriveDirect({ notify: false });
       }
     });
 
@@ -10354,34 +10488,24 @@
     });
 
     window.addEventListener('DOMContentLoaded', () => {
-      if (IS_GAS_ENV) {
-        setTimeout(pullStateFromGoogleCloud, 250);
-        setTimeout(() => pullFromGoogleSheet(false, false), 700);
-        restartGsheetPollTimer();
-        updateGsheetBadge('Sheet: Auto-Pull ON · Push Manual', 'teal');
-      } else {
-        updateGsheetBadge('Sheet Sync: Web URL Only', 'teal');
-      }
+      updateDriveConnectButtonUI();
+      updateGsheetBadge('Direct Drive Sync (GitHub)', 'teal');
     });
 
     document.getElementById('btnSetBackupFile')?.addEventListener('click', () => linkBackupFile(true));
     document.getElementById('btnSaveJsonBackup')?.addEventListener('click', () => saveJsonWithData());
     document.getElementById('btnSetJsonBackupFile')?.addEventListener('click', () => linkJsonBackupFile(true));
-    document.getElementById('btnDriveWebAppUrl')?.addEventListener('click', () => {
-      const current = getGasWebAppUrl();
-      const next = window.prompt(
-        'Paste your Google Apps Script Web App URL (/exec) to auto-overwrite HTML + JSON in Google Drive from this PWA:',
-        current
-      );
-      if (next === null) return;
-      const saved = setGasWebAppUrl(next);
-      if (saved) {
-        updateBackupFileBadge('Drive WebApp: Linked ✓', 'emerald');
-        showToast('Google Drive WebApp URL saved! Future Saves will overwrite HTML + JSON in Drive.', 'success');
-      } else {
-        updateBackupFileBadge('Backup: Not linked', 'slate');
-        showToast('Google Drive WebApp URL cleared.', 'info');
+    document.getElementById('btnConnectGoogleDrive')?.addEventListener('click', async () => {
+      const token = await requestGdriveAccessToken({ promptMode: 'consent' });
+      if (token) {
+        const pulled = await pullJsonFromGoogleDriveDirect({ notify: true });
+        if (!pulled) {
+          showToast('Google Drive connected! Ab Save HTML + Data ya Save JSON se seedha Drive folder mein overwrite hoga.', 'success');
+        }
       }
+    });
+    document.getElementById('btnDriveOAuthConfig')?.addEventListener('click', () => {
+      configureGdriveClientId();
     });
     document.getElementById('chkAutoBackupOnSave')?.addEventListener('change', (e) => {
       try { localStorage.setItem(AUTO_BACKUP_PREF_KEY, String(e.target.checked)); } catch (err) {}
@@ -10857,7 +10981,7 @@
   </script>
 
   <script>
-    if (!IS_GAS_ENV && 'serviceWorker' in navigator) {
+    if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('./sw.js').catch((err) => {
           console.warn('SW registration skipped:', err);
