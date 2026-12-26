@@ -2142,7 +2142,14 @@
         current
       );
       if (next === null) return '';
-      const saved = setGdriveClientId(next);
+      const trimmed = String(next || '').trim();
+      if (trimmed && !trimmed.endsWith('.apps.googleusercontent.com')) {
+        if (typeof showToast === 'function') {
+          showToast('Galat Client ID! Poora Client ID daalein jo .apps.googleusercontent.com par khatam hota ho (sirf project number nahi).', 'error');
+        }
+        return '';
+      }
+      const saved = setGdriveClientId(trimmed);
       if (saved) {
         if (typeof showToast === 'function') showToast('Google OAuth Client ID saved! Ab "Connect Google Drive" click karein.', 'success');
       } else {
@@ -10496,7 +10503,7 @@
     document.getElementById('btnSaveJsonBackup')?.addEventListener('click', () => saveJsonWithData());
     document.getElementById('btnSetJsonBackupFile')?.addEventListener('click', () => linkJsonBackupFile(true));
     document.getElementById('btnConnectGoogleDrive')?.addEventListener('click', async () => {
-      const token = await requestGdriveAccessToken({ promptMode: 'consent' });
+      const token = await requestGdriveAccessToken({ promptMode: 'select_account consent' });
       if (token) {
         const pulled = await pullJsonFromGoogleDriveDirect({ notify: true });
         if (!pulled) {
