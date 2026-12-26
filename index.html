@@ -2063,6 +2063,7 @@
     const BACKUP_JSON_HANDLE_KEY = 'backupJsonHandle';
     const AUTO_BACKUP_PREF_KEY = 'sterilizer_auto_backup_enabled_v1';
     const GDRIVE_CLIENT_ID_KEY = 'sterilizer_gdrive_oauth_client_id_v1';
+    const DEFAULT_GDRIVE_CLIENT_ID = '185430905238-nn1gg1mbqo3jgap70rokcceik7n1mmh0.apps.googleusercontent.com';
     const GDRIVE_JSON_ID_KEY = 'sterilizer_gdrive_json_file_id_v1';
     const GDRIVE_HTML_ID_KEY = 'sterilizer_gdrive_html_file_id_v1';
     const DRIVE_BACKUP_FOLDER_ID = '1OKrcVQMr0GulxEKrPPek5pfJGuhhN6wL';
@@ -2079,9 +2080,9 @@
 
     function getGdriveClientId() {
       try {
-        return (localStorage.getItem(GDRIVE_CLIENT_ID_KEY) || (typeof state !== 'undefined' && state.gdriveClientId) || '').trim();
+        return (localStorage.getItem(GDRIVE_CLIENT_ID_KEY) || (typeof state !== 'undefined' && state.gdriveClientId) || DEFAULT_GDRIVE_CLIENT_ID).trim();
       } catch (e) {
-        return '';
+        return DEFAULT_GDRIVE_CLIENT_ID;
       }
     }
 
